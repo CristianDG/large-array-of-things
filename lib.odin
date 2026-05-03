@@ -14,7 +14,11 @@ NIL_ID :: ID {}
 Metadata :: struct {
   next_free_entity: ID,
   generation: u32,
-  active: bool, // NOTE: wasting 24 bits
+  state: enum {
+    FREE,
+    MARKED_FOR_DELETION,
+    ACTIVE,
+  },
 }
 
 Store_Header :: struct {
@@ -35,7 +39,9 @@ Store :: struct($Entity: typeid) {
   entity_exists: proc(store: ^Store_Header, id: ID) -> bool,
   get_index:     proc(store: ^Store_Header, id: ID) -> (index: u32, ok: bool),
   get_metadata:  proc(store: ^Store_Header, id: ID) -> (metadata: ^Metadata, ok: bool),
-  remove:        proc(store: ^Store_Header, id: ID),
+
+  delete:        proc(store: ^Store_Header, id: ID, mark := true),
+  delete_marked: proc(store: ^Store_Header),
 }
 
 // TODO: add_or_error, try_add, add_or_grow
@@ -71,12 +77,12 @@ add :: proc(store: ^Store($Entity), entity: Entity) -> ID {
   }
 
   if index != 0 && int(index) < len(store.entities) {
-    assert(!store.entity_metadata[index].active)
+    assert(store.entity_metadata[index].state == .FREE)
 
     store.entities[index] = entity
 
     store.entity_metadata[index].generation += 1
-    store.entity_metadata[index].active = true
+    store.entity_metadata[index].state = .ACTIVE
 
     return ID {
       index = index,
@@ -115,17 +121,26 @@ get_metadata :: proc(store: ^Store_Header, id: ID) -> (metadata: ^Metadata, ok: 
   return &store.entity_metadata[id.index], true
 }
 
-remove :: proc(store: ^Store_Header, id: ID) {
+delete :: proc(store: ^Store_Header, id: ID, mark := true) {
   if id_is_valid(store, id) {
     entity_metadata, _ := get_metadata(store, id)
-    if entity_metadata.active {
-      entity_metadata.active = false
-      if last, ok_last := get_metadata(store, store.last_free_entity); ok_last {
-        last.next_free_entity = id
+    if entity_metadata.state == .ACTIVE {
+      if mark {
+        entity_metadata.state = .MARKED_FOR_DELETION
+      } else {
+        entity_metadata.state = .FREE
+        if last, ok_last := get_metadata(store, store.last_free_entity); ok_last {
+          last.next_free_entity = id
+        }
+        store.last_free_entity = id
       }
-      store.last_free_entity = id
     }
   }
+}
+
+delete_marked :: proc(store: ^Store_Header) {
+  for &metadata in store.entity_metadata do if
+    metadata.state == .MARKED_FOR_DELETION do metadata.state = .FREE
 }
 
 get :: proc(store: ^Store($Entity), id: ID) -> (entity: #soa ^#soa[dynamic]Entity, ok: bool) {
@@ -154,7 +169,8 @@ init :: proc($Entity: typeid) -> Store(Entity) {
   store.entity_exists = entity_exists
   store.get_index =  get_index
   store.get_metadata = get_metadata
-  store.remove = remove
+  store.delete = delete
+  store.delete_marked = delete_marked
 
   return store
 }
@@ -199,7 +215,7 @@ iterator :: proc(store: ^Store($Entity)) -> Iterator(Entity) {
       i := iterator.current_index + 1
 
       for ; i < store_len; i+=1 {
-        if metadata[i].active {
+        if metadata[i].state == .ACTIVE {
           break
         }
       }
