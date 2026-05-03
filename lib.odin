@@ -3,6 +3,7 @@ package large_array_of_things
 import "base:runtime"
 import "base:intrinsics"
 import "core:log"
+import "core:reflect"
 
 ID :: struct {
   index: u32,
@@ -171,6 +172,25 @@ init :: proc($Entity: typeid) -> Store(Entity) {
   store.get_metadata = get_metadata
   store.delete = delete
   store.delete_marked = delete_marked
+
+  {
+    vtable_complete := true
+
+    for field, i in reflect.struct_fields_zipped(Store(Entity)) {
+      _variant, ok_variant := field.type.variant.(reflect.Type_Info_Procedure) 
+      if ok_variant {
+        field_value := reflect.struct_field_value(store, field)
+        if reflect.is_nil(field_value) {
+          log.errorf("Function not initialized: %v", field.name)
+
+          vtable_complete = false
+          break
+        }
+      }
+    }
+
+    assert(vtable_complete)
+  }
 
   return store
 }
